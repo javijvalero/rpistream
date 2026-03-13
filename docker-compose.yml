@@ -1,0 +1,63 @@
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: rpistream-mediamtx
+    restart: unless-stopped
+    networks:
+      - rpistream
+    ports:
+      - "${HOST_RTSP_PORT:-8554}:8554/tcp"         # RTSP
+      - "${HOST_HLS_PORT:-18888}:8888/tcp"         # HLS
+      - "${HOST_WEBRTC_PORT:-8889}:8889/tcp"       # WebRTC (WHEP/WHIP)
+      - "${HOST_WEBRTC_UDP_PORT:-8189}:8189/udp"   # WebRTC ICE/UDP
+      - "${HOST_WEBRTC_TCP_PORT:-8189}:8189/tcp"   # WebRTC ICE/TCP fallback
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+
+  app:
+    build:
+      context: ./app
+    container_name: rpistream-app
+    restart: unless-stopped
+    depends_on:
+      - mediamtx
+    networks:
+      - rpistream
+    ports:
+      - "8080:8080"
+    environment:
+      - MEDIAMTX_HOST=mediamtx
+      - MEDIAMTX_RTSP_PORT=8554
+      - PUBLIC_HOST=${PUBLIC_HOST:-localhost}
+      - PUBLIC_RTSP_PORT=${HOST_RTSP_PORT:-8554}
+      - PUBLIC_HLS_PORT=${HOST_HLS_PORT:-18888}
+      - PUBLIC_WEBRTC_PORT=${HOST_WEBRTC_PORT:-8889}
+      - FFMPEG_VIDEO_CODEC=${FFMPEG_VIDEO_CODEC:-h264_v4l2m2m}
+      - FFMPEG_PRESET=${FFMPEG_PRESET:-}
+      - RPICAM_BIN=${RPICAM_BIN:-/host/usr/bin/rpicam-vid}
+      - RPICAM_STILL_BIN=${RPICAM_STILL_BIN:-/host/usr/bin/rpicam-still}
+      - RPICAM_LD_LIBRARY_PATH=${RPICAM_LD_LIBRARY_PATH:-/host/usr/lib/aarch64-linux-gnu:/host/lib/aarch64-linux-gnu}
+      - RPICAM_IPA_MODULE_PATH=${RPICAM_IPA_MODULE_PATH:-/host/usr/lib/aarch64-linux-gnu/libcamera/ipa}
+      - RPICAM_IPA_PROXY_PATH=${RPICAM_IPA_PROXY_PATH:-/host/usr/libexec/aarch64-linux-gnu/libcamera}
+      - SNAPSHOT_DIR=${SNAPSHOT_DIR:-/data/snapshots}
+      - SNAPSHOT_DEFAULT_FORMAT=${SNAPSHOT_DEFAULT_FORMAT:-jpg}
+      - SNAPSHOT_DEFAULT_JPEG_QUALITY=${SNAPSHOT_DEFAULT_JPEG_QUALITY:-100}
+      - SNAPSHOT_DEFAULT_BACKEND=${SNAPSHOT_DEFAULT_BACKEND:-auto}
+    devices:
+      - /dev:/dev
+    privileged: true
+    volumes:
+      - /sys/class/video4linux:/sys/class/video4linux:ro
+      - /run/udev:/run/udev:ro
+      - /usr/bin/rpicam-vid:/host/usr/bin/rpicam-vid:ro
+      - /usr/bin/rpicam-still:/host/usr/bin/rpicam-still:ro
+      - /usr/lib/aarch64-linux-gnu:/host/usr/lib/aarch64-linux-gnu:ro
+      - /lib/aarch64-linux-gnu:/host/lib/aarch64-linux-gnu:ro
+      - /usr/share/libcamera:/host/usr/share/libcamera:ro
+      - /usr/libexec/aarch64-linux-gnu/libcamera:/host/usr/libexec/aarch64-linux-gnu/libcamera:ro
+      - ./.csi-cameras.txt:/data/csi-cameras.txt:ro
+      - ./snapshots:/data/snapshots
+
+networks:
+  rpistream:
+    driver: bridge

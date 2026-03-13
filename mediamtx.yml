@@ -1,0 +1,18 @@
+logLevel: info
+api: yes
+apiAddress: :9997
+
+rtsp: yes
+rtspAddress: :8554
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcAdditionalHosts:
+  - 192.168.1.22
+  - localhost
+
+# Se permite publicar por RTSP desde el contenedor app
+paths:
+  all:

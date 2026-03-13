@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>rpistream</title>
+    <style>
+      :root {
+        --bg: #f4f6f8;
+        --panel: #ffffff;
+        --text: #111827;
+        --muted: #6b7280;
+        --accent: #0f766e;
+        --border: #d1d5db;
+      }
+      body {
+        margin: 0;
+        padding: 24px;
+        font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+        background: linear-gradient(135deg, #f4f6f8 0%, #e8eef2 100%);
+        color: var(--text);
+      }
+      h1 { margin: 0 0 16px; }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 16px;
+      }
+      label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+      input, select, button {
+        width: 100%;
+        box-sizing: border-box;
+        margin-bottom: 10px;
+        padding: 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+      }
+      button {
+        cursor: pointer;
+        background: var(--accent);
+        color: white;
+        border: none;
+      }
+      button.secondary { background: #374151; }
+      button.ghost { background: #9ca3af; }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .status {
+        font-size: 13px;
+        color: var(--muted);
+        min-height: 18px;
+      }
+      video {
+        width: 100%;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: black;
+      }
+      img.snapshot {
+        width: 100%;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #e5e7eb;
+        min-height: 180px;
+        object-fit: contain;
+      }
+      .small {
+        font-size: 12px;
+        color: var(--muted);
+        word-break: break-all;
+      }
+      .stream-item {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px;
+        margin-bottom: 10px;
+      }
+      .stream-item.dead {
+        border-color: #ef4444;
+        background: #fef2f2;
+      }
+      .badge {
+        display: inline-block;
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 9999px;
+        font-weight: 600;
+      }
+      .badge.ok { background: #d1fae5; color: #065f46; }
+      .badge.err { background: #fee2e2; color: #991b1b; }
+      .error-box {
+        margin-top: 6px;
+        padding: 6px 8px;
+        background: #fee2e2;
+        border-radius: 6px;
+        font-size: 12px;
+        color: #991b1b;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>rpistream</h1>
+    <div class="grid">
+      <section class="card">
+        <h2>Control</h2>
+        <button id="refreshCameras" class="secondary">Escanear camaras</button>
+        <label for="backend">Backend</label>
+        <select id="backend">
+          <option value="auto">auto</option>
+          <option value="rpicam">rpicam (CSI/libcamera)</option>
+          <option value="v4l2">v4l2 (/dev/videoX)</option>
+        </select>
+        <label for="camera">Camara</label>
+        <select id="camera"></select>
+        <label for="cameraId">Camera ID (rpicam)</label>
+        <input id="cameraId" type="number" value="0" />
+
+        <label for="path">Path del stream</label>
+        <input id="path" value="cam0" />
+
+        <label for="inputFormat">Formato de entrada</label>
+        <select id="inputFormat"><option value="">Cargando...</option></select>
+
+        <label for="resolution">Resolucion</label>
+        <select id="resolution"><option value="">Cargando...</option></select>
+
+        <div class="row">
+          <div>
+            <label for="fps">FPS</label>
+            <select id="fps"><option value="">Cargando...</option></select>
+          </div>
+          <div>
+            <label for="bitrate">Bitrate</label>
+            <input id="bitrate" value="2500k" />
+          </div>
+        </div>
+
+        <button id="start">Iniciar stream</button>
+        <button id="stop" class="ghost">Detener stream</button>
+        <div id="status" class="status"></div>
+      </section>
+
+      <section class="card">
+        <h2>Vista WebRTC</h2>
+        <video id="player" autoplay playsinline controls muted></video>
+        <button id="play" class="secondary">Reproducir path actual (WHEP)</button>
+        <button id="playHls" class="secondary">Reproducir path actual (HLS)</button>
+        <div id="whepUrl" class="small"></div>
+        <div id="hlsUrl" class="small"></div>
+      </section>
+
+      <section class="card">
+        <h2>Streams activos</h2>
+        <button id="refreshStreams" class="secondary">Actualizar</button>
+        <div id="streams"></div>
+      </section>
+
+      <section class="card">
+        <h2>Snapshots</h2>
+        <div class="row">
+          <div>
+            <label for="snapshotWidth">Width</label>
+            <input id="snapshotWidth" type="number" value="1920" />
+          </div>
+          <div>
+            <label for="snapshotHeight">Height</label>
+            <input id="snapshotHeight" type="number" value="1080" />
+          </div>
+        </div>
+        <button id="snapshotMaxRes" class="secondary">Usar resolucion maxima de camara</button>
+        <div class="row">
+          <div>
+            <label for="snapshotFormat">Formato</label>
+            <select id="snapshotFormat">
+              <option value="jpg">jpg</option>
+              <option value="png">png</option>
+            </select>
+          </div>
+          <div>
+            <label for="snapshotJpegQuality">Calidad JPEG (1-100)</label>
+            <input id="snapshotJpegQuality" type="number" min="1" max="100" value="100" />
+          </div>
+        </div>
+        <label for="snapshotBackend">Backend snapshot</label>
+        <select id="snapshotBackend">
+          <option value="auto">auto</option>
+          <option value="rpicam">rpicam</option>
+          <option value="v4l2">v4l2</option>
+        </select>
+        <label for="snapshotFilename">Nombre archivo (opcional)</label>
+        <input id="snapshotFilename" placeholder="snapshot_manual.jpg" />
+        <button id="snapshotCapture">Capturar snapshot</button>
+        <button id="snapshotCaptureMax" class="secondary">Capturar maxima calidad</button>
+        <div id="snapshotStatus" class="status"></div>
+        <a id="snapshotLink" class="small" target="_blank" rel="noopener"></a>
+        <img id="snapshotPreview" class="snapshot" alt="preview snapshot" />
+      </section>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1"></script>
+    <script>
+      const cameraEl = document.getElementById('camera');
+      const pathEl = document.getElementById('path');
+      const statusEl = document.getElementById('status');
+      const streamsEl = document.getElementById('streams');
+      const playerEl = document.getElementById('player');
+      const whepUrlEl = document.getElementById('whepUrl');
+      const hlsUrlEl = document.getElementById('hlsUrl');
+      const snapshotStatusEl = document.getElementById('snapshotStatus');
+      const snapshotLinkEl = document.getElementById('snapshotLink');
+      const snapshotPreviewEl = document.getElementById('snapshotPreview');
+
+      const inputFormatEl = document.getElementById('inputFormat');
+      const resolutionEl = document.getElementById('resolution');
+      const fpsEl = document.getElementById('fps');
+
+      let currentPc = null;
+      let config = { public_webrtc_port: 8889, public_hls_port: 18888 };
+      let currentHls = null;
+      let currentCaps = null; // capabilities de la camara seleccionada
+
+      async function api(path, opts = {}) {
+        const res = await fetch(path, {
+          headers: { 'Content-Type': 'application/json' },
+          ...opts,
+        });
+        if (!res.ok) {
+          const txt = await res.text();
+          throw new Error(txt || `HTTP ${res.status}`);
+        }
+        return res.json();
+      }
+
+      function pathForDevice(dev) {
+        // /dev/video2 -> cam2, /dev/video4 -> cam4
+        const num = dev.replace(/\D/g, '') || '0';
+        return 'cam' + num;
+      }
+
+      function updatePathFromCamera() {
+        if (cameraEl.value) pathEl.value = pathForDevice(cameraEl.value);
+      }
+
+      async function loadCameras(checkBusy = false) {
+        const url = checkBusy ? '/api/cameras?check_busy=true' : '/api/cameras';
+        const data = await api(url);
+        cameraEl.innerHTML = '';
+        for (const c of data.cameras) {
+          const o = document.createElement('option');
+          o.value = c.device;
+          let status = '';
+          if (c.busy === true) { status = ' [ocupada]'; o.style.color = '#991b1b'; }
+          else if (c.busy === false) { status = ' [libre]'; }
+          o.textContent = `${c.device} - ${c.name}${status}`;
+          cameraEl.appendChild(o);
+        }
+        const preferred = data.cameras.find(c => c.busy === false) || data.cameras.find(c => c.busy === null);
+        if (preferred) cameraEl.value = preferred.device;
+        if (!data.cameras.length) {
+          const o = document.createElement('option');
+          o.value = '';
+          o.textContent = 'No se detectaron camaras';
+          cameraEl.appendChild(o);
+        }
+        updatePathFromCamera();
+        await loadCapsForCamera();
+      }
+
+      function isCSI() {
+        // Check if selected camera is CSI based on name or config
+        if (!currentCaps) return false;
+        return !!(currentCaps.csi || (currentCaps.name && currentCaps.name.toLowerCase().includes('unicam')));
+      }
+
+      async function loadCapsForCamera() {
+        const dev = cameraEl.value;
+        if (!dev) return;
+        try {
+          currentCaps = await api(`/api/cameras/capabilities?camera=${encodeURIComponent(dev)}`);
+          populateFormats();
+        } catch (e) {
+          currentCaps = null;
+          inputFormatEl.innerHTML = '<option value="">No disponible</option>';
+          resolutionEl.innerHTML = '<option value="">--</option>';
+          fpsEl.innerHTML = '<option value="">--</option>';
+        }
+      }
+
+      function getActiveCaps() {
+        // Si es CSI y tiene capabilities CSI, usar esas
+        if (currentCaps && currentCaps.csi && currentCaps.csi.formats && currentCaps.csi.formats.length) {
+          return currentCaps.csi;
+        }
+        return currentCaps;
+      }
+
+      function populateFormats() {
+        const caps = getActiveCaps();
+        if (!caps || !caps.formats || !caps.formats.length) return;
+        inputFormatEl.innerHTML = '';
+        const ffmpegMap = { 'MJPG': 'mjpeg', 'YUYV': 'yuyv422', 'H264': 'h264', 'NV12': 'nv12' };
+        const csiFormatLabels = {
+          'SRGGB8': 'RAW8 Bayer RGGB',
+          'SRGGB10_CSI2P': 'RAW10 Bayer RGGB',
+          'SRGGB12_CSI2P': 'RAW12 Bayer RGGB',
+        };
+        if (isCSI()) {
+          // CSI: mostrar modos RAW del sensor con una etiqueta mas legible.
+          for (const f of caps.formats) {
+            const o = document.createElement('option');
+            o.value = f.pixel_format;
+            o.textContent = `${f.pixel_format} - ${csiFormatLabels[f.pixel_format] || f.description}`;
+            inputFormatEl.appendChild(o);
+          }
+          // Auto-seleccionar backend rpicam
+          document.getElementById('backend').value = 'rpicam';
+          if (currentCaps.sensor) {
+            statusEl.textContent = `Sensor CSI detectado: ${currentCaps.sensor}. Los formatos y resoluciones son modos nativos del sensor.`;
+          }
+        } else {
+          for (const f of caps.formats) {
+            const o = document.createElement('option');
+            const ffVal = ffmpegMap[f.pixel_format] || f.pixel_format.toLowerCase();
+            o.value = ffVal;
+            o.textContent = `${f.pixel_format} - ${f.description}`;
+            inputFormatEl.appendChild(o);
+          }
+          // Preferir MJPEG si existe
+          const mjpgOpt = caps.formats.find(f => f.pixel_format === 'MJPG');
+          if (mjpgOpt) inputFormatEl.value = ffmpegMap['MJPG'];
+          // Auto-seleccionar backend v4l2
+          document.getElementById('backend').value = 'v4l2';
+        }
+        populateResolutions();
+      }
+
+      function getSelectedFormat() {
+        const caps = getActiveCaps();
+        if (!caps) return null;
+        const ffmpegMap = { 'MJPG': 'mjpeg', 'YUYV': 'yuyv422', 'H264': 'h264', 'NV12': 'nv12' };
+        const val = inputFormatEl.value;
+        if (isCSI()) {
+          return caps.formats.find(f => f.pixel_format === val) || null;
+        }
+        return caps.formats.find(f => (ffmpegMap[f.pixel_format] || f.pixel_format.toLowerCase()) === val) || null;
+      }
+
+      function getCsiNativeResolutions() {
+        const caps = getActiveCaps();
+        if (!caps || !caps.formats) return [];
+        const seen = new Set();
+        const out = [];
+        for (const f of caps.formats) {
+          for (const r of (f.resolutions || [])) {
+            const key = `${r.width}x${r.height}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push({ width: r.width, height: r.height, fps: r.fps || [] });
+          }
+        }
+        return out.sort((a, b) => (b.width * b.height) - (a.width * a.height));
+      }
+
+      function getCsiStandardResolutions() {
+        const native = getCsiNativeResolutions();
+        if (!native.length) return [];
+        const maxWidth = Math.max(...native.map(r => r.width));
+        const maxHeight = Math.max(...native.map(r => r.height));
+        const presets = [
+          { width: 4056, height: 3040, label: '4056 x 3040 (nativa)' },
+          { width: 3840, height: 2160, label: '3840 x 2160' },
+          { width: 2592, height: 1944, label: '2592 x 1944' },
+          { width: 2304, height: 1296, label: '2304 x 1296' },
+          { width: 2028, height: 1520, label: '2028 x 1520 (modo sensor)' },
+          { width: 1920, height: 1080, label: '1920 x 1080' },
+          { width: 1664, height: 1248, label: '1664 x 1248' },
+          { width: 1640, height: 1232, label: '1640 x 1232' },
+          { width: 1536, height: 864, label: '1536 x 864' },
+          { width: 1332, height: 990, label: '1332 x 990 (modo sensor)' },
+          { width: 1280, height: 720, label: '1280 x 720' },
+          { width: 1024, height: 768, label: '1024 x 768' },
+          { width: 800, height: 600, label: '800 x 600' },
+          { width: 640, height: 480, label: '640 x 480' },
+        ];
+        const filtered = presets.filter(r => r.width <= maxWidth && r.height <= maxHeight);
+        const seen = new Set();
+        return filtered.filter(r => {
+          const key = `${r.width}x${r.height}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+      }
+
+      function estimateCsiMaxFps(width, height) {
+        const native = getCsiNativeResolutions();
+        if (!native.length) return 30;
+        const covering = native.filter(r => r.width >= width && r.height >= height);
+        const pool = covering.length ? covering : native;
+        const maxFps = Math.max(...pool.flatMap(r => (r.fps || []).map(Number)));
+        return Number.isFinite(maxFps) ? maxFps : 30;
+      }
+
+      function populateResolutions() {
+        const fmt = getSelectedFormat();
+        resolutionEl.innerHTML = '';
+        if (!fmt) return;
+        if (isCSI()) {
+          const standard = getCsiStandardResolutions();
+          for (const r of standard) {
+            const o = document.createElement('option');
+            o.value = `${r.width}x${r.height}`;
+            o.textContent = r.label;
+            resolutionEl.appendChild(o);
+          }
+          populateFps();
+          return;
+        }
+        // Ordenar por area descendente
+        const sorted = [...fmt.resolutions].sort((a, b) => (b.width * b.height) - (a.width * a.height));
+        for (const r of sorted) {
+          const o = document.createElement('option');
+          o.value = `${r.width}x${r.height}`;
+          o.textContent = `${r.width} x ${r.height}`;
+          resolutionEl.appendChild(o);
+        }
+        populateFps();
+      }
+
+      function getSelectedResolution() {
+        const fmt = getSelectedFormat();
+        if (!fmt) return null;
+        const [w, h] = (resolutionEl.value || '').split('x').map(Number);
+        return fmt.resolutions.find(r => r.width === w && r.height === h) || null;
+      }
+
+      function buildCsiFpsOptions(maxFps) {
+        const maxInt = Math.floor(Number(maxFps) || 0);
+        if (!maxInt) return [30];
+        const common = [120, 100, 90, 75, 60, 50, 48, 30, 25, 24, 15, 10, 5, 1];
+        const opts = common.filter(f => f <= maxInt);
+        if (!opts.includes(maxInt)) opts.unshift(maxInt);
+        return [...new Set(opts)].sort((a, b) => b - a);
+      }
+
+      function populateFps() {
+        fpsEl.innerHTML = '';
+        if (isCSI()) {
+          const [w, h] = (resolutionEl.value || '').split('x').map(Number);
+          const maxFps = estimateCsiMaxFps(w, h);
+          const options = buildCsiFpsOptions(maxFps);
+          for (const f of options) {
+            const o = document.createElement('option');
+            o.value = f;
+            o.textContent = `${f} fps`;
+            fpsEl.appendChild(o);
+          }
+          return;
+        }
+        const res = getSelectedResolution();
+        if (!res || !res.fps || !res.fps.length) {
+          fpsEl.innerHTML = '<option value="30">30</option>';
+          return;
+        }
+        // Ordenar descendente
+        const sorted = [...res.fps].sort((a, b) => b - a);
+        for (const f of sorted) {
+          const o = document.createElement('option');
+          o.value = f;
+          o.textContent = `${f} fps`;
+          fpsEl.appendChild(o);
+        }
+      }
+
+      async function loadConfig() {
+        config = await api('/api/config');
+        if (!config.rpicam_available) {
+          statusEl.textContent = 'Aviso: rpicam-vid no disponible en contenedor; usa backend v4l2.';
+        }
+      }
+
+      async function loadSnapshotSettings() {
+        const out = await api('/api/snapshot/settings');
+        document.getElementById('snapshotFormat').value = out.settings.format || 'jpg';
+        document.getElementById('snapshotJpegQuality').value = Number(out.settings.jpeg_quality || 100);
+        document.getElementById('snapshotBackend').value = out.settings.backend || 'auto';
+      }
+
+      function fmtUptime(sec) {
+        if (sec < 60) return `${sec}s`;
+        if (sec < 3600) return `${Math.floor(sec/60)}m ${sec%60}s`;
+        return `${Math.floor(sec/3600)}h ${Math.floor((sec%3600)/60)}m`;
+      }
+
+      async function loadStreams() {
+        const data = await api('/api/streams');
+        streamsEl.innerHTML = '';
+        for (const s of data.streams) {
+          const div = document.createElement('div');
+          div.className = s.running ? 'stream-item' : 'stream-item dead';
+          const badge = s.running
+            ? `<span class="badge ok">activo ${fmtUptime(s.uptime_seconds)}</span>`
+            : '<span class="badge err">caido</span>';
+          const errorHtml = !s.running && s.error
+            ? `<div class="error-box">${s.error}</div>`
+            : '';
+          div.innerHTML = `
+            <strong>${s.path}</strong> ${badge} &mdash; ${s.camera} (${s.backend})<br>
+            <span class="small">RTSP: ${s.rtsp_url}</span><br>
+            <span class="small">WHEP: ${s.webrtc_whep_url}</span>
+            ${errorHtml}
+            <div class="row" style="margin-top:6px">
+              <button data-play="${s.path}" class="secondary" ${!s.running ? 'disabled' : ''}>Ver WebRTC</button>
+              <button data-hls="${s.path}" class="secondary" ${!s.running ? 'disabled' : ''}>Ver HLS</button>
+            </div>
+            <button data-stop="${s.path}" class="ghost" style="margin-top:4px">${s.running ? 'Detener' : 'Limpiar'} ${s.path}</button>
+          `;
+          streamsEl.appendChild(div);
+        }
+        if (!data.streams.length) streamsEl.textContent = 'Sin streams activos.';
+
+        streamsEl.querySelectorAll('button[data-play]').forEach(btn => {
+          btn.onclick = () => playWhep(btn.dataset.play);
+        });
+        streamsEl.querySelectorAll('button[data-hls]').forEach(btn => {
+          btn.onclick = () => playHls(btn.dataset.hls);
+        });
+        streamsEl.querySelectorAll('button[data-stop]').forEach(btn => {
+          btn.onclick = async () => {
+            try {
+              await api('/api/streams/stop', { method: 'POST', body: JSON.stringify({ path: btn.dataset.stop }) });
+              statusEl.textContent = `OK: ${btn.dataset.stop} detenido`;
+            } catch (e) { statusEl.textContent = e.message; }
+            await loadStreams();
+          };
+        });
+      }
+
+      // Polling: comprobar salud de streams cada 5s
+      let pollTimer = null;
+      function startPoll() {
+        stopPoll();
+        pollTimer = setInterval(() => loadStreams().catch(() => {}), 5000);
+      }
+      function stopPoll() {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      }
+
+      async function start() {
+        const [w, h] = (resolutionEl.value || '1280x720').split('x').map(Number);
+        const body = {
+          camera: cameraEl.value,
+          path: pathEl.value,
+          width: w,
+          height: h,
+          fps: Number(fpsEl.value) || 30,
+          bitrate: document.getElementById('bitrate').value,
+          input_format: inputFormatEl.value || null,
+          backend: document.getElementById('backend').value,
+          camera_id: Number(document.getElementById('cameraId').value),
+        };
+        const out = await api('/api/streams/start', { method: 'POST', body: JSON.stringify(body) });
+        statusEl.textContent = `OK: ${out.path} iniciado`;
+        await loadStreams();
+      }
+
+      async function stop() {
+        const body = { path: pathEl.value };
+        const out = await api('/api/streams/stop', { method: 'POST', body: JSON.stringify(body) });
+        statusEl.textContent = `OK: ${out.path} detenido`;
+        await loadStreams();
+      }
+
+      async function applyMaxSnapshotResolution() {
+        if (!currentCaps || !currentCaps.resolutions || !currentCaps.resolutions.length) {
+          throw new Error('No hay resoluciones disponibles para esta camara');
+        }
+        const max = currentCaps.resolutions[0];
+        document.getElementById('snapshotWidth').value = max.width;
+        document.getElementById('snapshotHeight').value = max.height;
+        snapshotStatusEl.textContent = `Resolucion maxima aplicada: ${max.width}x${max.height}`;
+      }
+
+      function snapshotBody(forceMaxQuality = false) {
+        const format = forceMaxQuality ? 'jpg' : document.getElementById('snapshotFormat').value;
+        const jpegQuality = forceMaxQuality ? 100 : Number(document.getElementById('snapshotJpegQuality').value);
+        return {
+          camera: cameraEl.value,
+          camera_id: Number(document.getElementById('cameraId').value),
+          backend: document.getElementById('snapshotBackend').value,
+          width: Number(document.getElementById('snapshotWidth').value),
+          height: Number(document.getElementById('snapshotHeight').value),
+          input_format: document.getElementById('inputFormat').value || null,
+          format,
+          jpeg_quality: format === 'jpg' ? jpegQuality : null,
+          filename: document.getElementById('snapshotFilename').value || null,
+        };
+      }
+
+      async function captureSnapshot(forceMaxQuality = false) {
+        if (forceMaxQuality) {
+          await applyMaxSnapshotResolution();
+        }
+        const out = await api('/api/snapshot/capture', {
+          method: 'POST',
+          body: JSON.stringify(snapshotBody(forceMaxQuality)),
+        });
+        snapshotStatusEl.textContent = `Snapshot OK: ${out.file} (${out.width}x${out.height}, ${out.format}${out.jpeg_quality ? `, q=${out.jpeg_quality}` : ''}, ${out.backend})`;
+        snapshotLinkEl.href = out.download_url;
+        snapshotLinkEl.textContent = out.download_url;
+        snapshotPreviewEl.src = `${out.download_url}?t=${Date.now()}`;
+      }
+
+      async function waitIceGatheringComplete(pc) {
+        if (pc.iceGatheringState === 'complete') return;
+        await new Promise(resolve => {
+          const check = () => {
+            if (pc.iceGatheringState === 'complete') {
+              pc.removeEventListener('icegatheringstatechange', check);
+              resolve();
+            }
+          };
+          pc.addEventListener('icegatheringstatechange', check);
+        });
+      }
+
+      async function playWhep(path) {
+        try {
+          if (currentHls) {
+            currentHls.destroy();
+            currentHls = null;
+          }
+          if (currentPc) {
+            currentPc.close();
+            currentPc = null;
+          }
+
+          const whepUrl = `http://${location.hostname}:${config.public_webrtc_port}/${path}/whep`;
+          whepUrlEl.textContent = `WHEP: ${whepUrl}`;
+
+          const pc = new RTCPeerConnection();
+          currentPc = pc;
+
+          pc.addTransceiver('video', { direction: 'recvonly' });
+
+          pc.ontrack = (ev) => {
+            playerEl.srcObject = ev.streams[0];
+          };
+
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          await waitIceGatheringComplete(pc);
+
+          const res = await fetch(whepUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/sdp' },
+            body: pc.localDescription.sdp,
+          });
+
+          if (!res.ok) {
+            const txt = await res.text();
+            throw new Error(txt || `WHEP error ${res.status}`);
+          }
+
+          const answerSdp = await res.text();
+          await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+          statusEl.textContent = `Reproduciendo ${path} por WebRTC`;
+        } catch (err) {
+          statusEl.textContent = `Error WebRTC: ${err.message}`;
+        }
+      }
+
+      function playHls(path) {
+        try {
+          if (currentPc) {
+            currentPc.close();
+            currentPc = null;
+          }
+          if (currentHls) {
+            currentHls.destroy();
+            currentHls = null;
+          }
+          const hlsUrl = `http://${location.hostname}:${config.public_hls_port}/${path}/index.m3u8`;
+          hlsUrlEl.textContent = `HLS: ${hlsUrl}`;
+          if (window.Hls && Hls.isSupported()) {
+            currentHls = new Hls({ lowLatencyMode: true });
+            currentHls.loadSource(hlsUrl);
+            currentHls.attachMedia(playerEl);
+          } else if (playerEl.canPlayType('application/vnd.apple.mpegurl')) {
+            playerEl.src = hlsUrl;
+          } else {
+            throw new Error('HLS no soportado en este navegador');
+          }
+          playerEl.play().catch(() => {});
+          statusEl.textContent = `Reproduciendo ${path} por HLS`;
+        } catch (err) {
+          statusEl.textContent = `Error HLS: ${err.message}`;
+        }
+      }
+
+      cameraEl.onchange = () => { updatePathFromCamera(); loadCapsForCamera(); };
+      inputFormatEl.onchange = populateResolutions;
+      resolutionEl.onchange = populateFps;
+      document.getElementById('refreshCameras').onclick = () => {
+        statusEl.textContent = 'Escaneando camaras (comprobando disponibilidad)...';
+        loadCameras(true).then(() => statusEl.textContent = 'Escaneo completo.').catch(e => statusEl.textContent = e.message);
+      };
+      document.getElementById('refreshStreams').onclick = () => loadStreams().catch(e => statusEl.textContent = e.message);
+      document.getElementById('start').onclick = () => start().then(startPoll).catch(e => statusEl.textContent = e.message);
+      document.getElementById('stop').onclick = () => stop().catch(e => statusEl.textContent = e.message);
+      document.getElementById('play').onclick = () => playWhep(pathEl.value);
+      document.getElementById('playHls').onclick = () => playHls(pathEl.value);
+      document.getElementById('snapshotMaxRes').onclick = () => applyMaxSnapshotResolution().catch(e => snapshotStatusEl.textContent = e.message);
+      document.getElementById('snapshotCapture').onclick = () => captureSnapshot(false).catch(e => snapshotStatusEl.textContent = e.message);
+      document.getElementById('snapshotCaptureMax').onclick = () => captureSnapshot(true).catch(e => snapshotStatusEl.textContent = e.message);
+
+      loadConfig().then(loadCameras).then(loadStreams).then(loadSnapshotSettings).then(startPoll).catch(e => statusEl.textContent = e.message);
+    </script>
+  </body>
+</html>
