@@ -53,6 +53,24 @@ SNAPSHOT_DEFAULT_FORMAT = os.getenv("SNAPSHOT_DEFAULT_FORMAT", "jpg").lower()
 SNAPSHOT_DEFAULT_JPEG_QUALITY = int(os.getenv("SNAPSHOT_DEFAULT_JPEG_QUALITY", "100"))
 SNAPSHOT_DEFAULT_BACKEND = os.getenv("SNAPSHOT_DEFAULT_BACKEND", "auto")
 SNAPSHOT_FORMATS = {"jpg", "png"}
+RPICAM_H264_MAX_MACROBLOCKS = 8704
+CSI_STREAM_PRESETS = [
+    {"width": 4056, "height": 3040, "label": "4056 x 3040 (nativa)"},
+    {"width": 3840, "height": 2160, "label": "3840 x 2160"},
+    {"width": 2592, "height": 1944, "label": "2592 x 1944"},
+    {"width": 2304, "height": 1296, "label": "2304 x 1296"},
+    {"width": 2028, "height": 1520, "label": "2028 x 1520 (modo sensor)"},
+    {"width": 2028, "height": 1080, "label": "2028 x 1080 (modo sensor)"},
+    {"width": 1920, "height": 1080, "label": "1920 x 1080"},
+    {"width": 1664, "height": 1248, "label": "1664 x 1248"},
+    {"width": 1640, "height": 1232, "label": "1640 x 1232"},
+    {"width": 1536, "height": 864, "label": "1536 x 864"},
+    {"width": 1332, "height": 990, "label": "1332 x 990 (modo sensor)"},
+    {"width": 1280, "height": 720, "label": "1280 x 720"},
+    {"width": 1024, "height": 768, "label": "1024 x 768"},
+    {"width": 800, "height": 600, "label": "800 x 600"},
+    {"width": 640, "height": 480, "label": "640 x 480"},
+]
 
 
 class StartStreamRequest(BaseModel):
@@ -227,6 +245,135 @@ def _find_tuning_file(sensor: str) -> Optional[str]:
         if f.suffix == ".json" and f.stem.lower() == sensor.lower():
             return str(f)
     return None
+
+
+def _format_fps_value(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def _h264_macroblocks(width: int, height: int) -> int:
+    return ((width + 15) // 16) * ((height + 15) // 16)
+
+
+def _matching_csi_modes(camera_id: int, width: int, height: int) -> List[dict]:
+    csi = next((c for c in _CSI_CAMERAS if c["camera_id"] == camera_id), None)
+    if not csi:
+        return []
+
+    modes = csi.get("modes", [])
+    covering = [m for m in modes if m["width"] >= width and m["height"] >= height]
+    return covering or modes
+
+
+def _sorted_resolutions(resolutions: List[dict]) -> List[dict]:
+    return sorted(
+        resolutions,
+        key=lambda x: (x["width"] * x["height"], x["width"], x["height"]),
+        reverse=True,
+    )
+
+
+def _max_resolution(resolutions: List[dict]) -> Optional[dict]:
+    ordered = _sorted_resolutions(resolutions)
+    return ordered[0] if ordered else None
+
+
+def _csi_stream_resolutions(csi: dict) -> List[dict]:
+    allowed = []
+    seen = set()
+    for m in csi.get("modes", []):
+        key = (m["width"], m["height"])
+        if key in seen:
+            continue
+        if _h264_macroblocks(m["width"], m["height"]) > RPICAM_H264_MAX_MACROBLOCKS:
+            continue
+        seen.add(key)
+        allowed.append({"width": m["width"], "height": m["height"]})
+    return _sorted_resolutions(allowed)
+
+
+def _csi_stream_max_fps(csi: dict, width: int, height: int) -> Optional[float]:
+    modes = _matching_csi_modes(csi["camera_id"], width, height)
+    if not modes:
+        return None
+    return max(float(m["fps"]) for m in modes)
+
+
+def _build_csi_fps_options(max_fps: Optional[float]) -> List[int]:
+    max_int = int(max_fps) if max_fps and max_fps >= 1 else 0
+    if not max_int:
+        return [30]
+
+    common = [120, 100, 90, 75, 60, 50, 48, 30, 25, 24, 15, 10, 5, 1]
+    opts = [f for f in common if f <= max_int]
+    if max_int not in opts:
+        opts.insert(0, max_int)
+    return sorted(set(opts), reverse=True)
+
+
+def _csi_stream_presets(csi: dict) -> List[dict]:
+    modes = csi.get("modes", [])
+    if not modes:
+        return []
+
+    max_width = max(m["width"] for m in modes)
+    max_height = max(m["height"] for m in modes)
+    presets = []
+    seen = set()
+    for preset in CSI_STREAM_PRESETS:
+        key = (preset["width"], preset["height"])
+        if key in seen:
+            continue
+        if preset["width"] > max_width or preset["height"] > max_height:
+            continue
+        if _h264_macroblocks(preset["width"], preset["height"]) > RPICAM_H264_MAX_MACROBLOCKS:
+            continue
+        seen.add(key)
+        max_fps = _csi_stream_max_fps(csi, preset["width"], preset["height"])
+        item = dict(preset)
+        item["fps_options"] = _build_csi_fps_options(max_fps)
+        item["max_fps"] = int(max_fps) if max_fps and max_fps.is_integer() else max_fps
+        presets.append(item)
+    return _sorted_resolutions(presets)
+
+
+def _validate_rpicam_request(req: StartStreamRequest) -> None:
+    macroblocks = _h264_macroblocks(req.width, req.height)
+    if macroblocks > RPICAM_H264_MAX_MACROBLOCKS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported H.264 stream size for rpicam: {req.width}x{req.height}. "
+                f"The Raspberry Pi H.264 pipeline is limited to about 8704 macroblocks "
+                f"(Level 4.2), and this request needs {macroblocks}. "
+                f"Use 2028x1080 or smaller for streaming, or keep higher resolutions for snapshots."
+            ),
+        )
+
+    modes = _matching_csi_modes(req.camera_id, req.width, req.height)
+    if not modes:
+        return
+
+    max_fps = max(float(m["fps"]) for m in modes)
+    if req.fps <= max_fps:
+        return
+
+    supported_modes = ", ".join(
+        f'{m["width"]}x{m["height"]}@{_format_fps_value(float(m["fps"]))}fps ({m["format"]})'
+        for m in sorted(
+            modes,
+            key=lambda m: (m["width"] * m["height"], float(m["fps"])),
+            reverse=True,
+        )
+    )
+    raise HTTPException(
+        status_code=400,
+        detail=(
+            f"Unsupported CSI mode request: {req.width}x{req.height} @ {req.fps}fps. "
+            f"Estimated maximum is {_format_fps_value(max_fps)}fps for camera_id={req.camera_id}. "
+            f"Compatible native modes: {supported_modes}"
+        ),
+    )
 
 
 # Cache CSI camera info at startup
@@ -511,6 +658,7 @@ def _start_stream_processes(req: StartStreamRequest, backend: str) -> StreamProc
         procs = [ffmpeg_proc]
         cmds = [ffmpeg_cmd]
     else:
+        _validate_rpicam_request(req)
         rpicam_cmd, ffmpeg_cmd = _build_rpicam_pipeline(req)
         rpicam_proc = subprocess.Popen(
             rpicam_cmd,
@@ -592,13 +740,16 @@ def _camera_capabilities(camera: str) -> dict:
             seen.add(key)
             resolutions.append({"width": r["width"], "height": r["height"]})
 
-    resolutions.sort(key=lambda x: (x["width"] * x["height"], x["width"], x["height"]), reverse=True)
+    resolutions = _sorted_resolutions(resolutions)
 
     return {
         "camera": camera,
         "name": _camera_name(camera),
         "formats": formats,
         "resolutions": resolutions,
+        "snapshot_limits": {
+            "max_resolution": _max_resolution(resolutions),
+        },
     }
 
 
@@ -732,6 +883,17 @@ def api_camera_capabilities(camera: str = Query(..., description="/dev/videoX"))
             caps["sensor"] = csi["sensor"]
             tuning = _find_tuning_file(csi["sensor"])
             caps["tuning_file"] = tuning
+            caps["stream_limits"] = {
+                "backend": "rpicam",
+                "codec": "h264",
+                "max_macroblocks": RPICAM_H264_MAX_MACROBLOCKS,
+                "max_resolution": _max_resolution(_csi_stream_resolutions(csi)),
+                "resolutions": _csi_stream_presets(csi),
+            }
+            caps["snapshot_limits"] = {
+                "backend": "rpicam",
+                "max_resolution": _max_resolution(csi_caps["resolutions"]),
+            }
             break
     return caps
 
@@ -788,7 +950,7 @@ def _csi_capabilities(csi: dict) -> dict:
             if key not in seen:
                 seen.add(key)
                 resolutions.append({"width": r["width"], "height": r["height"]})
-    resolutions.sort(key=lambda x: x["width"] * x["height"], reverse=True)
+    resolutions = _sorted_resolutions(resolutions)
 
     return {"formats": formats, "resolutions": resolutions}
 
@@ -926,7 +1088,7 @@ def api_debug_system():
         "rpicam_still_bin": RPICAM_STILL_BIN,
         "rpicam_ld_library_path": RPICAM_LD_LIBRARY_PATH,
         "rpicam_ipa_module_path": RPICAM_IPA_MODULE_PATH,
-        "rpicam_tuning_file": RPICAM_TUNING_FILE,
+        "rpicam_tuning_dir": RPICAM_TUNING_DIR,
         "snapshot_dir": str(SNAPSHOT_DIR),
         "snapshot_settings": SNAPSHOT_SETTINGS,
         "has_rpicam": _rpicam_available(),

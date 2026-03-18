@@ -7,6 +7,15 @@ Aplicación base para Raspberry Pi 4 que:
 - publica salida en `RTSP` y `WebRTC` a través de `MediaMTX`,
 - ofrece una web de control en `http://localhost:8080`.
 
+## Tracks de trabajo
+
+El proyecto queda dividido en dos lineas:
+
+- `rpi-capture`: foco en Raspberry Pi, CSI/MIPI, snapshots maximos y streaming estable.
+- `node-hub`: foco en miniPC, agregacion de fuentes `CSI`, `USB`, `RTSP`, `ONVIF` y otras entradas locales/remotas.
+
+El roadmap operativo esta en [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Requisitos
 
 - Docker + Docker Compose

@@ -325,8 +325,11 @@
           }
           // Auto-seleccionar backend rpicam
           document.getElementById('backend').value = 'rpicam';
-          if (currentCaps.sensor) {
-            statusEl.textContent = `Sensor CSI detectado: ${currentCaps.sensor}. Los formatos y resoluciones son modos nativos del sensor.`;
+          if (currentCaps.sensor && currentCaps.stream_limits && currentCaps.stream_limits.max_resolution) {
+            const max = currentCaps.stream_limits.max_resolution;
+            statusEl.textContent = `Sensor CSI detectado: ${currentCaps.sensor}. El streaming H.264 queda limitado a ${max.width} x ${max.height} o menor; las resoluciones mayores siguen disponibles para snapshots.`;
+          } else if (currentCaps.sensor) {
+            statusEl.textContent = `Sensor CSI detectado: ${currentCaps.sensor}.`;
           }
         } else {
           for (const f of caps.formats) {
@@ -372,56 +375,18 @@
         return out.sort((a, b) => (b.width * b.height) - (a.width * a.height));
       }
 
-      function getCsiStandardResolutions() {
-        const native = getCsiNativeResolutions();
-        if (!native.length) return [];
-        const maxWidth = Math.max(...native.map(r => r.width));
-        const maxHeight = Math.max(...native.map(r => r.height));
-        const presets = [
-          { width: 4056, height: 3040, label: '4056 x 3040 (nativa)' },
-          { width: 3840, height: 2160, label: '3840 x 2160' },
-          { width: 2592, height: 1944, label: '2592 x 1944' },
-          { width: 2304, height: 1296, label: '2304 x 1296' },
-          { width: 2028, height: 1520, label: '2028 x 1520 (modo sensor)' },
-          { width: 1920, height: 1080, label: '1920 x 1080' },
-          { width: 1664, height: 1248, label: '1664 x 1248' },
-          { width: 1640, height: 1232, label: '1640 x 1232' },
-          { width: 1536, height: 864, label: '1536 x 864' },
-          { width: 1332, height: 990, label: '1332 x 990 (modo sensor)' },
-          { width: 1280, height: 720, label: '1280 x 720' },
-          { width: 1024, height: 768, label: '1024 x 768' },
-          { width: 800, height: 600, label: '800 x 600' },
-          { width: 640, height: 480, label: '640 x 480' },
-        ];
-        const filtered = presets.filter(r => r.width <= maxWidth && r.height <= maxHeight);
-        const seen = new Set();
-        return filtered.filter(r => {
-          const key = `${r.width}x${r.height}`;
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        });
-      }
-
-      function estimateCsiMaxFps(width, height) {
-        const native = getCsiNativeResolutions();
-        if (!native.length) return 30;
-        const covering = native.filter(r => r.width >= width && r.height >= height);
-        const pool = covering.length ? covering : native;
-        const maxFps = Math.max(...pool.flatMap(r => (r.fps || []).map(Number)));
-        return Number.isFinite(maxFps) ? maxFps : 30;
-      }
-
       function populateResolutions() {
         const fmt = getSelectedFormat();
         resolutionEl.innerHTML = '';
         if (!fmt) return;
         if (isCSI()) {
-          const standard = getCsiStandardResolutions();
+          const standard = currentCaps && currentCaps.stream_limits && currentCaps.stream_limits.resolutions
+            ? currentCaps.stream_limits.resolutions
+            : [];
           for (const r of standard) {
             const o = document.createElement('option');
             o.value = `${r.width}x${r.height}`;
-            o.textContent = r.label;
+            o.textContent = r.label || `${r.width} x ${r.height}`;
             resolutionEl.appendChild(o);
           }
           populateFps();
@@ -445,21 +410,16 @@
         return fmt.resolutions.find(r => r.width === w && r.height === h) || null;
       }
 
-      function buildCsiFpsOptions(maxFps) {
-        const maxInt = Math.floor(Number(maxFps) || 0);
-        if (!maxInt) return [30];
-        const common = [120, 100, 90, 75, 60, 50, 48, 30, 25, 24, 15, 10, 5, 1];
-        const opts = common.filter(f => f <= maxInt);
-        if (!opts.includes(maxInt)) opts.unshift(maxInt);
-        return [...new Set(opts)].sort((a, b) => b - a);
-      }
-
       function populateFps() {
         fpsEl.innerHTML = '';
         if (isCSI()) {
-          const [w, h] = (resolutionEl.value || '').split('x').map(Number);
-          const maxFps = estimateCsiMaxFps(w, h);
-          const options = buildCsiFpsOptions(maxFps);
+          const streamResolutions = currentCaps && currentCaps.stream_limits && currentCaps.stream_limits.resolutions
+            ? currentCaps.stream_limits.resolutions
+            : [];
+          const selected = streamResolutions.find(r => `${r.width}x${r.height}` === resolutionEl.value);
+          const options = selected && selected.fps_options && selected.fps_options.length
+            ? selected.fps_options
+            : [30];
           for (const f of options) {
             const o = document.createElement('option');
             o.value = f;
@@ -583,10 +543,10 @@
       }
 
       async function applyMaxSnapshotResolution() {
-        if (!currentCaps || !currentCaps.resolutions || !currentCaps.resolutions.length) {
+        const max = currentCaps && currentCaps.snapshot_limits && currentCaps.snapshot_limits.max_resolution;
+        if (!max) {
           throw new Error('No hay resoluciones disponibles para esta camara');
         }
-        const max = currentCaps.resolutions[0];
         document.getElementById('snapshotWidth').value = max.width;
         document.getElementById('snapshotHeight').value = max.height;
         snapshotStatusEl.textContent = `Resolucion maxima aplicada: ${max.width}x${max.height}`;
