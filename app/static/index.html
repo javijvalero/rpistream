@@ -115,6 +115,7 @@
       <section class="card">
         <h2>Control</h2>
         <button id="refreshCameras" class="secondary">Escanear camaras</button>
+        <button id="releaseCamera" class="ghost">Liberar camara seleccionada</button>
         <label for="backend">Backend</label>
         <select id="backend">
           <option value="auto">auto</option>
@@ -230,6 +231,7 @@
       let config = { public_webrtc_port: 8889, public_hls_port: 18888 };
       let currentHls = null;
       let currentCaps = null; // capabilities de la camara seleccionada
+      let currentStreams = [];
 
       async function api(path, opts = {}) {
         const res = await fetch(path, {
@@ -261,9 +263,15 @@
           const o = document.createElement('option');
           o.value = c.device;
           let status = '';
-          if (c.busy === true) { status = ' [ocupada]'; o.style.color = '#991b1b'; }
+          if (c.busy === true) {
+            const extra = c.active_streams && c.active_streams.length ? `: ${c.active_streams.join(', ')}` : '';
+            status = ` [ocupada${extra}]`;
+            o.style.color = '#991b1b';
+          }
           else if (c.busy === false) { status = ' [libre]'; }
           o.textContent = `${c.device} - ${c.name}${status}`;
+          o.dataset.busy = String(c.busy);
+          o.dataset.activeStreams = JSON.stringify(c.active_streams || []);
           cameraEl.appendChild(o);
         }
         const preferred = data.cameras.find(c => c.busy === false) || data.cameras.find(c => c.busy === null);
@@ -275,7 +283,26 @@
           cameraEl.appendChild(o);
         }
         updatePathFromCamera();
+        updateCameraBusyUi();
         await loadCapsForCamera();
+      }
+
+      function selectedCameraOption() {
+        return cameraEl.options[cameraEl.selectedIndex] || null;
+      }
+
+      function updateCameraBusyUi() {
+        const option = selectedCameraOption();
+        const btn = document.getElementById('releaseCamera');
+        if (!option) {
+          btn.disabled = true;
+          return;
+        }
+        const activeStreams = JSON.parse(option.dataset.activeStreams || '[]');
+        btn.disabled = activeStreams.length === 0;
+        if (activeStreams.length) {
+          statusEl.textContent = `La camara seleccionada esta ocupada por: ${activeStreams.join(', ')}`;
+        }
       }
 
       function isCSI() {
@@ -466,8 +493,9 @@
 
       async function loadStreams() {
         const data = await api('/api/streams');
+        currentStreams = data.streams || [];
         streamsEl.innerHTML = '';
-        for (const s of data.streams) {
+        for (const s of currentStreams) {
           const div = document.createElement('div');
           div.className = s.running ? 'stream-item' : 'stream-item dead';
           const badge = s.running
@@ -506,6 +534,7 @@
             await loadStreams();
           };
         });
+        updateCameraBusyUi();
       }
 
       // Polling: comprobar salud de streams cada 5s
@@ -541,6 +570,22 @@
         const out = await api('/api/streams/stop', { method: 'POST', body: JSON.stringify(body) });
         statusEl.textContent = `OK: ${out.path} detenido`;
         await loadStreams();
+      }
+
+      async function releaseSelectedCamera() {
+        const option = selectedCameraOption();
+        if (!option) throw new Error('No hay camara seleccionada');
+        const activeStreams = JSON.parse(option.dataset.activeStreams || '[]');
+        if (!activeStreams.length) {
+          statusEl.textContent = 'La camara seleccionada no tiene streams internos activos';
+          return;
+        }
+        for (const path of activeStreams) {
+          await api('/api/streams/stop', { method: 'POST', body: JSON.stringify({ path }) });
+        }
+        statusEl.textContent = `OK: camara liberada (${activeStreams.join(', ')})`;
+        await loadStreams();
+        await loadCameras(true);
       }
 
       async function applyMaxSnapshotResolution() {
@@ -676,7 +721,7 @@
         }
       }
 
-      cameraEl.onchange = () => { updatePathFromCamera(); loadCapsForCamera(); };
+      cameraEl.onchange = () => { updatePathFromCamera(); updateCameraBusyUi(); loadCapsForCamera(); };
       inputFormatEl.onchange = populateResolutions;
       resolutionEl.onchange = populateFps;
       document.getElementById('refreshCameras').onclick = () => {
@@ -684,6 +729,7 @@
         loadCameras(true).then(() => statusEl.textContent = 'Escaneo completo.').catch(e => statusEl.textContent = e.message);
       };
       document.getElementById('refreshStreams').onclick = () => loadStreams().catch(e => statusEl.textContent = e.message);
+      document.getElementById('releaseCamera').onclick = () => releaseSelectedCamera().catch(e => statusEl.textContent = e.message);
       document.getElementById('start').onclick = () => start().then(startPoll).catch(e => statusEl.textContent = e.message);
       document.getElementById('stop').onclick = () => stop().catch(e => statusEl.textContent = e.message);
       document.getElementById('play').onclick = () => playWhep(pathEl.value);

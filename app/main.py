@@ -426,7 +426,17 @@ def _rpicam_still_available() -> bool:
     return shutil.which(RPICAM_STILL_BIN) is not None
 
 
+def _active_streams_by_camera() -> Dict[str, List[str]]:
+    active: Dict[str, List[str]] = {}
+    for path, stream in STREAMS.items():
+        if not _stream_running(stream):
+            continue
+        active.setdefault(stream.camera, []).append(path)
+    return active
+
+
 def list_cameras(check_busy: bool = False) -> List[dict]:
+    active_streams = _active_streams_by_camera()
     cameras = []
     for dev in sorted(glob.glob("/dev/video*")):
         name = _camera_name(dev)
@@ -434,7 +444,9 @@ def list_cameras(check_busy: bool = False) -> List[dict]:
             continue
         if not _has_video_capture(dev):
             continue
-        busy = _is_device_busy(dev) if check_busy else None
+        active_paths = active_streams.get(dev, [])
+        busy = bool(active_paths) or (_is_device_busy(dev) if check_busy else False)
+        busy_reason = "internal_stream" if active_paths else ("probe" if busy else None)
         cameras.append(
             {
                 "device": dev,
@@ -442,6 +454,8 @@ def list_cameras(check_busy: bool = False) -> List[dict]:
                 "exists": Path(dev).exists(),
                 "is_probably_physical_camera": True,
                 "busy": busy,
+                "busy_reason": busy_reason,
+                "active_streams": active_paths,
             }
         )
     cameras.sort(key=lambda c: (c.get("busy") or False, c["device"]))
