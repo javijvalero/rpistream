@@ -185,6 +185,7 @@
             <select id="snapshotFormat">
               <option value="jpg">jpg</option>
               <option value="png">png</option>
+              <option value="dng">dng (RAW)</option>
             </select>
           </div>
           <div>
@@ -579,7 +580,13 @@
         snapshotStatusEl.textContent = `Snapshot OK: ${out.file} (${out.width}x${out.height}, ${out.format}${out.jpeg_quality ? `, q=${out.jpeg_quality}` : ''}, ${out.backend})`;
         snapshotLinkEl.href = out.download_url;
         snapshotLinkEl.textContent = out.download_url;
-        snapshotPreviewEl.src = `${out.download_url}?t=${Date.now()}`;
+        if (out.preview_url) {
+          snapshotPreviewEl.src = `${out.preview_url}?t=${Date.now()}`;
+        } else if (out.format === 'dng') {
+          snapshotPreviewEl.removeAttribute('src');
+        } else {
+          snapshotPreviewEl.src = `${out.download_url}?t=${Date.now()}`;
+        }
       }
 
       async function waitIceGatheringComplete(pc) {

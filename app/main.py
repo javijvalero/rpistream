@@ -52,7 +52,7 @@ SNAPSHOT_DIR = Path(os.getenv("SNAPSHOT_DIR", "/data/snapshots"))
 SNAPSHOT_DEFAULT_FORMAT = os.getenv("SNAPSHOT_DEFAULT_FORMAT", "jpg").lower()
 SNAPSHOT_DEFAULT_JPEG_QUALITY = int(os.getenv("SNAPSHOT_DEFAULT_JPEG_QUALITY", "100"))
 SNAPSHOT_DEFAULT_BACKEND = os.getenv("SNAPSHOT_DEFAULT_BACKEND", "auto")
-SNAPSHOT_FORMATS = {"jpg", "png"}
+SNAPSHOT_FORMATS = {"jpg", "png", "dng"}
 RPICAM_H264_MAX_MACROBLOCKS = 8704
 CSI_STREAM_PRESETS = [
     {"width": 4056, "height": 3040, "label": "4056 x 3040 (nativa)"},
@@ -90,7 +90,7 @@ class StopStreamRequest(BaseModel):
 
 
 class SnapshotSettingsUpdate(BaseModel):
-    format: Optional[str] = Field(default=None, pattern=r"^(jpg|png)$")
+    format: Optional[str] = Field(default=None, pattern=r"^(jpg|png|dng)$")
     jpeg_quality: Optional[int] = Field(default=None, ge=1, le=100)
     backend: Optional[str] = Field(default=None, pattern=r"^(auto|v4l2|rpicam)$")
 
@@ -102,7 +102,7 @@ class SnapshotCaptureRequest(BaseModel):
     width: int = 1920
     height: int = 1080
     input_format: Optional[str] = None
-    format: Optional[str] = Field(default=None, pattern=r"^(jpg|png)$")
+    format: Optional[str] = Field(default=None, pattern=r"^(jpg|png|dng)$")
     jpeg_quality: Optional[int] = Field(default=None, ge=1, le=100)
     filename: Optional[str] = Field(default=None, pattern=r"^[a-zA-Z0-9_\-\.]+$")
 
@@ -777,6 +777,8 @@ def _run_checked(cmd: List[str], env: Optional[Dict[str, str]] = None) -> None:
 def _capture_snapshot_v4l2(req: SnapshotCaptureRequest, out_path: Path, img_format: str, jpeg_quality: int) -> None:
     if not Path(req.camera).exists():
         raise HTTPException(status_code=404, detail=f"Camera not found: {req.camera}")
+    if img_format == "dng":
+        raise HTTPException(status_code=400, detail="RAW/DNG snapshots are only supported with rpicam-compatible CSI cameras")
 
     cmd = [
         "ffmpeg",
@@ -801,11 +803,16 @@ def _capture_snapshot_v4l2(req: SnapshotCaptureRequest, out_path: Path, img_form
     _run_checked(cmd)
 
 
-def _capture_snapshot_rpicam(req: SnapshotCaptureRequest, out_path: Path, img_format: str, jpeg_quality: int) -> None:
+def _capture_snapshot_rpicam(
+    req: SnapshotCaptureRequest, out_path: Path, img_format: str, jpeg_quality: int
+) -> Optional[Path]:
     if not _rpicam_still_available():
         raise HTTPException(status_code=500, detail=f"{RPICAM_STILL_BIN} is not available in container")
 
-    encoding = "jpg" if img_format == "jpg" else "png"
+    preview_path = None
+    use_raw = img_format == "dng"
+    encoding = "jpg" if img_format in ("jpg", "dng") else "png"
+    output_path = out_path if img_format != "dng" else out_path.with_suffix(".jpg")
     cmd = [
         RPICAM_STILL_BIN,
         "--nopreview",
@@ -822,8 +829,11 @@ def _capture_snapshot_rpicam(req: SnapshotCaptureRequest, out_path: Path, img_fo
         "--awb", "auto",
         "--denoise", "auto",
         "--output",
-        str(out_path),
+        str(output_path),
     ]
+    if use_raw:
+        cmd += ["--raw"]
+        preview_path = output_path
     if encoding == "jpg":
         cmd += ["--quality", str(jpeg_quality)]
     # Auto-detect tuning file from sensor
@@ -833,6 +843,7 @@ def _capture_snapshot_rpicam(req: SnapshotCaptureRequest, out_path: Path, img_fo
         cmd += ["--tuning-file", tuning]
 
     _run_checked(cmd, env=_rpicam_env())
+    return preview_path
 
 
 @app.get("/")
@@ -985,9 +996,10 @@ def api_snapshot_capture(req: SnapshotCaptureRequest):
     backend = _select_snapshot_backend(req.camera, req.backend if req.backend != "auto" else SNAPSHOT_SETTINGS["backend"])
 
     out_path = _snapshot_file_path(img_format, req.filename)
+    preview_path = None
 
     if backend == "rpicam":
-        _capture_snapshot_rpicam(req, out_path, img_format, jpeg_quality)
+        preview_path = _capture_snapshot_rpicam(req, out_path, img_format, jpeg_quality)
     else:
         _capture_snapshot_v4l2(req, out_path, img_format, jpeg_quality)
 
@@ -998,10 +1010,11 @@ def api_snapshot_capture(req: SnapshotCaptureRequest):
         "width": req.width,
         "height": req.height,
         "format": img_format,
-        "jpeg_quality": jpeg_quality if img_format == "jpg" else None,
+        "jpeg_quality": jpeg_quality if img_format in ("jpg", "dng") else None,
         "file": out_path.name,
         "file_path": str(out_path),
         "download_url": f"/snapshots/{out_path.name}",
+        "preview_url": f"/snapshots/{preview_path.name}" if preview_path else None,
     }
 
 
